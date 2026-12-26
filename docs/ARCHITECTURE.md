@@ -393,3 +393,39 @@ cookie 修好之后，MCP 连接器的面板还是白的。日志里留着决定
 `node --test` 的子进程里 `execArgv` 不一定带 `--test`，于是测试写进了**真实**日志（我这次就是被自己测试写进去的 stage 行误导了一会儿）。现在 `npm test` 会带 `--env-file=.env.test`，显式设 `DSH_REMOTE_CLIENT_TEST=1`；实测跑完测试真实日志增长 **0 字节**。
 
 ---
+
+---
+
+## 15. 兼容 0.2.2-rc.x 桌面端（0.3.6）
+
+0.2.2-rc.x 与 0.2.3-alpha.1+ 的桌面壳在 `ready.url` 的构造上不同，导致同一份插件在两个版本上的表现不同：
+
+| 桌面壳 | `ready.url` 来源 | `webserver/request` / `webserver/upgrade` | 窗口实际请求去向 |
+| --- | --- | --- | --- |
+| 0.2.2-rc.x | `connection.authenticatedUrl(...)` | 不存在（只有 `connection/request`，且只覆盖 `/api`） | 壳把渲染页请求转发到 `ready.url`，即被插件改写后的**远端** |
+| 0.2.3-alpha.1+（含 0.3.x） | `${webServer.protocol}//127.0.0.1:${port}/` | 存在 | 本地 Host；本地代理再把渲染页请求送到远端 |
+
+### 15.1 症状
+
+0.2.2-rc.5 上接管后，点顶栏「接管耗时」或「退出远程接管」会报：
+
+```
+读取失败：Failed to execute 'json' on 'Response': Unexpected end of JSON input
+```
+
+原因是控制面 `/remote-dsh/api` 走的是同源相对路径，被桌面壳转发到了远端 `dsh web`；远端没有这条路由，对 POST 回 `405` 且响应体为空，前端 `response.json()` 直接抛错。同时开机自检请求本地 Host 的远端插件包也得到 `404`（本地 Host 没有代理层，`self-check ok:false status:404`），看起来像数据面断了。
+
+### 15.2 修复
+
+- **控制面双路径**（`lib/exit-overlay.js` + `lib/api.js` + `lib/index.js`）：注入脚本先走同源相对路径；失败后回退到「本地 Host 绝对地址 + 每进程随机 token」（`x-dsh-remote-token`）。token 由 `apply()` 用 `randomBytes(24)` 生成，只在进程内有效；`makeHandler` 原本就支持这个 header，CORS 预检由插件自己应答，不再经过壳的准入闸门。
+- **自检回退**（`lib/takeover.js`）：本地 Host 探测不 OK 时，用远端基址 + 远端 cookie 再探测一次，成功则返回 `{ ok:true, road:'remote-direct' }`。只有 `isDirectShell(localVersion)` 为真（版本 < `0.2.3-alpha.1`）才启用这条回退，避免 0.3.x 把「本地代理坏了」误报成通过。
+- **WebSocket 不改写**（`lib/takeover.js`）：direct 模式下窗口直连远端 authority（经认证前端），所以 shim 以 `localPort: 0` 关闭 WebSocket 重写，避免把 `/api/remote.mux` 连到本地 dsh。0.3.x 行为不变。
+- **回归用例**：`test/compat-0.2.2.test.js` 覆盖版本判断、token 鉴权、退出脚本默认/回退形态、自检远端回退；`test/takeover.test.js` 增加 0.3.x 仍改写 WebSocket 的断言。
+
+### 15.3 验证记录（0.2.2-rc.5 实机）
+
+- 本地 Host `/remote-dsh/api` 直接 POST 返回 200 + 124 字节 JSON；
+- 远端 3080 上 POST `/remote-dsh/api` 返回 `405 0`（空响应体）；
+- 官方仓库 `dsh-v0.2.2-rc.5` 的 `apps/desktop-host/src/index.ts:135` 用 `ctx.connection.authenticatedUrl(...)` 生成 `ready.url`；`dsh-v0.2.3-alpha.1:165` 改为本地 URL；
+- npm 包对比：`dsh-host-webserver` 0.2.2-rc.5 无 `webserver/request`，0.2.3-alpha.1 起有；
+- 测试：`node --env-file=.env.test --test "test/*.test.js"`，162 项全部通过。

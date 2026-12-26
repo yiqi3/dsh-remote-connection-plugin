@@ -5,6 +5,7 @@ DeepSeek Harness 远程连接插件：在桌面端里读取 `~/.ssh/config` 的�
 - 不修改客户端任何文件（不改 `app.asar`），只作为 profile 插件安装。
 - 不自带主机，也不注册 agent 工具；主机来自你自己的 `~/.ssh/config`。
 - 需要 DSH 桌面端与远端 DSH **同一版本**（前端 bundle 仍是本地那份）。
+- 兼容 DSH 0.2.2-rc.x 到 0.3.x 桌面端：0.2.2-rc.x 的壳用 `authenticatedUrl` 生成 `ready.url`，本插件已为它补上控制面回退与自检回退（见下文「兼容 0.2.2-rc.x 桌面端」）。
 
 [English](#english) · [中文](#中文)
 
@@ -100,6 +101,10 @@ dsh plugin --profile <profile> add @yiqirq/dsh-remote-client
 
 **远端在接管途中重启？** 插件包 rev 变化，窗口需要重新打开（重开即重新读表）。
 
+**接管后点「接管耗时」报「读取失败：Failed to execute 'json' on 'Response': Unexpected end of JSON input」？** 这是 0.2.2-rc.x 桌面端的兼容问题，已在本版本修复。原因：那一代壳用 `connection.authenticatedUrl()` 生成 `ready.url`，而插件接管时把它改写成了远端地址，于是窗口里所有请求（包括顶栏「退出远程接管」/「接管耗时」发出的 `/remote-dsh/api`）都被桌面壳转发到远端 `dsh web`；远端没有这条控制面路由，对 POST 回 `405` 且响应体为空，前端 `response.json()` 就抛出这个错误。现在控制面脚本先走同源相对路径，失败后回退到「本地 Host 绝对地址 + 每进程随机 token」；插件自己应答 CORS 预检，不再经过壳的准入闸门。自检也兼容了这一代壳（本地探测 404 时改用远端基址 + cookie 探测，日志里会带 `road:"remote-direct"`）。
+
+**接管后页面/WebSocket 异常？** 0.2.2-rc.x 的窗口直接连远端 authority（经认证前端），所以此时不再把 WebSocket URL 改写到本地 Host 端口（否则会连到本地 dsh 的 `/api/remote.mux`）。0.3.x 保持原行为不变。
+
 **没有 Mac/Linux 版的桌面端？** 当前测试环境是 Windows 桌面端 + POSIX 远端，其他平台未验证。
 
 ### 开发
@@ -111,6 +116,7 @@ dsh plugin --profile <profile> add @yiqirq/dsh-remote-client
 ### 已知限制
 
 - 前端 bundle 仍是本地的，远端与本地 DSH 版本必须一致（默认拒绝远端更新的版本）。
+- 0.2.2-rc.x 桌面端没有 `webserver/request` / `webserver/upgrade` 事件，本地代理装不上；窗口走的是「壳把请求转发到远端」这条路，控制面靠本地 Host 绝对地址 + token 回退。
 - 接管后本地面板不可见，这期间无法在面板里改配置。
 - 复用的既有 SSH 隧道不受插件监管，断了不会自动重连。
 - 远端插件自身的准入错误无法由本插件修复，只能升级服务端 DSH。

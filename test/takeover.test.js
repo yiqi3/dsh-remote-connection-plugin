@@ -30,11 +30,13 @@ const expected = [
 
 // Row-by-row comparison that only pins what matters: the shim's position and
 // kind, the remote rows in order, and the exit control last.
-function assertTable(actual, label) {
+function assertTable(actual, label, localPort) {
   assert.equal(actual.length, expected.length, label + ': row count')
   assert.equal(actual[0].kind, 'script', label + ': the shim is a script row')
   assert.equal(actual[0].placement, 'head', label + ': the shim runs in the head')
-  assert.match(actual[0].text, /"local":51423/, label + ': the shim carries the local Host port')
+  if (localPort !== undefined) {
+    assert.match(actual[0].text, new RegExp('"local":' + localPort), label + ': the shim carries the local Host port')
+  }
   assert.deepEqual(actual.slice(1, -1), state.injections, label + ': the remote rows in order')
   assert.deepEqual(actual.at(-1), expected.at(-1), label + ': the exit control is last')
 }
@@ -65,13 +67,28 @@ function harness(webServer) {
   assert.equal(connection.authenticatedUrl('http://local'), 'http://127.0.0.1:3080/?token=tok-123')
   assert.equal(listeners.get('webserver/request')?.length, 1, 'the local Host proxies for the renderer')
   assert.equal(listeners.get('webserver/upgrade')?.length, 1, 'the WebSocket plane is proxied too')
-  assertTable(webServer.collectIndexInjections(), 'the substituted collector')
+  // 0.2.2-rc.x builds ready.url from authenticatedUrl (rewritten to the remote),
+  // so the window talks to the remote directly: the shim must NOT rewrite
+  // WebSocket URLs to the local Host port (local:0 disables that rewrite).
+  assertTable(webServer.collectIndexInjections(), 'the substituted collector', 0)
 
   dispose()
   assert.equal(webServer.collectIndexInjections, originalCollect, 'the collector is restored on exit')
   assert.equal(connection.authenticatedUrl, originalUrl)
   assert.equal(listeners.get('webserver/request')?.length, 0)
   assert.equal(listeners.get('webserver/upgrade')?.length, 0)
+}
+
+// 1b. A 0.2.3+ shell keeps the window on the local Host (ready.url is not built
+//     from authenticatedUrl any more), so the shim keeps rewriting WebSocket
+//     URLs to the local Host port and the local proxy still answers.
+{
+  const modern = { ...state, local: { version: '0.3.0-rc.1' } }
+  const webServer = { port: 51423, collectIndexInjections: () => [] }
+  const { ctx } = harness(webServer)
+  const dispose = installTakeover(ctx, modern, 'exit')
+  assert.match(webServer.collectIndexInjections()[0].text, /"local":51423/, 'a 0.3.x shell keeps the local WebSocket target')
+  dispose()
 }
 
 // 2. A service without the collector (or a frozen one): fall back to the
